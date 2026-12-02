@@ -28,3 +28,7 @@ class Settings(BaseSettings):
 
     # SQLite database path
     db_path: str = "data/email_intel.db"
+
+    # AWS / Bedrock
+    aws_region: str = "ap-south-1"
+    bedrock_model_id: str = "in.anthropic.claude-haiku-4-5-20251001-v1:0"
