@@ -1,0 +1,14 @@
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "gmail-agent"
+resolve_s3 = true
+s3_prefix = "gmail-agent"
+region = "ap-south-1"
+confirm_changeset = true
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = "UserEmail=\"dhruvgupta0311@gmail.com\" LookbackHours=\"24\" BedrockModelId=\"in.anthropic.claude-haiku-4-5-20251001-v1:0\" GoogleOAuthSecretName=\"gmail-agent/oauth\" SesSenderEmail=\"dhruvgupta0311@gmail.com\" SesRecipientEmail=\"dhruvgupta0311@gmail.com\""
+image_repositories = []
+
+[default.global.parameters]
+region = "ap-south-1"
