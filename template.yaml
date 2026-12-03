@@ -1,0 +1,176 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Daily Email Intelligence Agent — serverless stack.
+  Processes Gmail threads, analyses with Amazon Bedrock, persists to DynamoDB,
+  and delivers an HTML digest via Amazon SES on a daily EventBridge schedule.
+
+# ---------------------------------------------------------------------------
+# Parameters
+# ---------------------------------------------------------------------------
+Parameters:
+  UserEmail:
+    Type: String
+    Description: "Gmail address the agent processes"
+
+  LookbackHours:
+    Type: Number
+    Default: 24
+    Description: "How many hours back to scan for active threads"
+
+  BedrockModelId:
+    Type: String
+    Default: "in.anthropic.claude-haiku-4-5-20251001-v1:0"
+    Description: "Bedrock inference profile model ID"
+
+  GoogleOAuthSecretName:
+    Type: String
+    Description: >
+      AWS Secrets Manager secret name that holds a JSON object with
+      'credentials_json' and 'token_json' keys.
+
+  SesSenderEmail:
+    Type: String
+    Description: "Verified SES sender email address"
+
+  SesRecipientEmail:
+    Type: String
+    Description: "Digest recipient email address"
+
+# ---------------------------------------------------------------------------
+# Globals
+# ---------------------------------------------------------------------------
+Globals:
+  Function:
+    Runtime: python3.12
+    MemorySize: 512
+    Timeout: 120
+    Environment:
+      Variables:
+        STORAGE_BACKEND: "dynamodb"
+        DYNAMODB_TABLE_NAME: !Ref EmailIntelStateTable
+        USER_EMAIL: !Ref UserEmail
+        LOOKBACK_HOURS: !Ref LookbackHours
+        AWS_REGION_OVERRIDE: !Ref AWS::Region
+        BEDROCK_MODEL_ID: !Ref BedrockModelId
+        GOOGLE_OAUTH_SECRET_NAME: !Ref GoogleOAuthSecretName
+        SES_SENDER_EMAIL: !Ref SesSenderEmail
+        SES_RECIPIENT_EMAIL: !Ref SesRecipientEmail
+
+# ---------------------------------------------------------------------------
+# Resources
+# ---------------------------------------------------------------------------
+Resources:
+
+  # -------------------------------------------------------------------------
+  # DynamoDB — single-table design
+  # -------------------------------------------------------------------------
+  EmailIntelStateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: EmailIntelState
+      BillingMode: PAY_PER_REQUEST      # on-demand; no capacity planning needed
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: GSI1PK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - AttributeName: GSI1PK
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+
+  # -------------------------------------------------------------------------
+  # Lambda function
+  # -------------------------------------------------------------------------
+  EmailIntelFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: EmailIntelAgent
+      CodeUri: .
+      Handler: src.lambda_handler.lambda_handler
+      Description: "Daily email intelligence digest — Bedrock + Gmail + SES"
+      Policies:
+        # ---- DynamoDB: scoped to this table and its GSI -------------------
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+                - dynamodb:GetItem
+                - dynamodb:Query
+                - dynamodb:UpdateItem
+                - dynamodb:DeleteItem
+              Resource:
+                - !GetAtt EmailIntelStateTable.Arn
+                - !Sub "${EmailIntelStateTable.Arn}/index/GSI1"
+
+        # ---- Secrets Manager: scoped to the OAuth secret ------------------
+        - Statement:
+            - Effect: Allow
+              Action:
+                - secretsmanager:GetSecretValue
+                - secretsmanager:PutSecretValue
+              Resource:
+                - !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${GoogleOAuthSecretName}*"
+
+        # ---- SES: scoped to the verified sender identity ------------------
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ses:SendEmail
+                - ses:SendRawEmail
+              Resource:
+                - !Sub "arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/${SesSenderEmail}"
+
+        # ---- Bedrock: scoped to the inference profile and routed models ---
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+              Resource:
+                # Cross-region inference profile in the account's region
+                - !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockModelId}"
+                # Underlying foundation model across routed regions (wildcard region for geographic routing)
+                - "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0"
+
+      Events:
+        # cron(30 2 * * ? *) = 02:30 UTC = 08:00 AM IST
+        DailySchedule:
+          Type: Schedule
+          Properties:
+            Schedule: "cron(30 2 * * ? *)"
+            Name: EmailIntelDailyTrigger
+            Description: "Trigger the email intelligence digest at 08:00 AM IST"
+            Enabled: true
+
+# ---------------------------------------------------------------------------
+# Outputs
+# ---------------------------------------------------------------------------
+Outputs:
+  EmailIntelFunctionArn:
+    Description: "Lambda function ARN"
+    Value: !GetAtt EmailIntelFunction.Arn
+
+  EmailIntelStatetableArn:
+    Description: "DynamoDB table ARN"
+    Value: !GetAtt EmailIntelStateTable.Arn
+
+  EmailIntelStatetableName:
+    Description: "DynamoDB table name"
+    Value: !Ref EmailIntelStateTable
